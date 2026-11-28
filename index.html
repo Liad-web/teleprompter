@@ -70,6 +70,10 @@
   #recInfo::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .2; } }
 
+  #qualTag { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: calc(var(--sb) + 150px); background: rgba(0,0,0,.55);
+             color: #e6e8ec; font: 600 .8rem var(--body); padding: 4px 10px; border-radius: 99px; direction: ltr; font-variant-numeric: tabular-nums; }
+  #qualTag:empty { display: none; }
+  #qualTag.low { color: #ffcf7a; }
   #countdown { position: absolute; inset: 0; display: grid; place-items: center; font: 700 34vmin var(--display); color: #fff;
                text-shadow: 0 4px 30px rgba(0,0,0,.6); pointer-events: none; }
 
@@ -109,6 +113,19 @@
       <button class="seg" id="camFront" aria-pressed="true">מצלמה קדמית</button>
       <button class="seg" id="camBack" aria-pressed="false">מצלמה אחורית</button>
     </div>
+    <div class="field"><label>איכות וידאו</label>
+      <div class="row" role="group" aria-label="רזולוציה">
+        <button class="seg q" data-q="720">HD 720p</button>
+        <button class="seg q" data-q="1080">Full HD 1080p</button>
+        <button class="seg q" data-q="2160">4K</button>
+      </div>
+    </div>
+    <div class="field"><label>פריימים לשנייה</label>
+      <div class="row" role="group" aria-label="פריימים לשנייה">
+        <button class="seg f" data-f="30">30fps</button>
+        <button class="seg f" data-f="60">60fps</button>
+      </div>
+    </div>
     <div class="field"><label for="speed">מהירות גלילה <output id="speedOut"></output></label><input type="range" id="speed" min="0.2" max="5" step="0.1"></div>
     <div class="field"><label for="size">גודל גופן <output id="sizeOut"></output></label><input type="range" id="size" min="18" max="64" step="1"></div>
     <div class="field"><label for="height">גובה רצועת הטקסט <output id="heightOut"></output></label><input type="range" id="height" min="20" max="70" step="1"></div>
@@ -129,6 +146,7 @@
     <div id="pausedTag" hidden>גלילה עצורה · הקישו להמשך</div>
   </div>
   <div id="recInfo" hidden><span id="timer">00:00</span></div>
+  <div id="qualTag"></div>
   <div id="countdown" hidden></div>
   <div id="controls">
     <div class="tune">
@@ -177,6 +195,7 @@
   const S = {
     speed: store.get('speed', 1.2), size: store.get('size', 30), height: store.get('height', 38),
     shade: store.get('shade', 0.55), cd: store.get('cd', true), facing: store.get('facing', 'user'),
+    q: store.get('q', 1080), fps: store.get('fps', 30),
     scrolling: false, recording: false,
   };
 
@@ -202,6 +221,13 @@
   $('camFront').onclick = () => setFacing('user');
   $('camBack').onclick = () => setFacing('environment');
   setFacing(S.facing);
+  const markSegs = () => {
+    document.querySelectorAll('.seg.q').forEach(b => b.setAttribute('aria-pressed', +b.dataset.q === S.q));
+    document.querySelectorAll('.seg.f').forEach(b => b.setAttribute('aria-pressed', +b.dataset.f === S.fps));
+  };
+  document.querySelectorAll('.seg.q').forEach(b => b.onclick = () => { S.q = +b.dataset.q; store.set('q', S.q); markSegs(); });
+  document.querySelectorAll('.seg.f').forEach(b => b.onclick = () => { S.fps = +b.dataset.f; store.set('fps', S.fps); markSegs(); });
+  markSegs();
 
   function apply() {
     const p = $('prompt');
@@ -225,13 +251,28 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('הדפדפן לא מאפשר גישה למצלמה מכאן. פתחו את הדף מכתובת https (ראו הוראות), ב‑Safari באייפון או ב‑Chrome באנדרואיד.');
     }
+    const h = S.q, w = Math.round(h * 16 / 9);
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: S.facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      video: { facingMode: S.facing, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps } },
       audio: { echoCancellation: true, noiseSuppression: true }
     });
     const v = $('video'); v.srcObject = stream; v.classList.toggle('selfie', S.facing === 'user');
     await v.play().catch(() => {});
+    showQuality();
   }
+  // מציג את האיכות שהמצלמה באמת נתנה (הדפדפן לפעמים נותן פחות ממה שביקשנו)
+  function showQuality() {
+    const t = stream && stream.getVideoTracks()[0]; if (!t) return;
+    const s = t.getSettings();
+    let W = s.width || $('video').videoWidth, H = s.height || $('video').videoHeight;
+    const short = Math.min(W, H), fps = Math.round(s.frameRate || 0);
+    const label = short >= 2000 ? '4K' : short >= 1000 ? '1080p' : short >= 700 ? '720p' : short + 'p';
+    const tag = $('qualTag');
+    tag.textContent = W && H ? `${label} · ${W}×${H}${fps ? ' · ' + fps + 'fps' : ''}` : '';
+    tag.classList.toggle('low', short && short < S.q * 0.9);
+    if (short && short < S.q * 0.9) tag.textContent += ' (המצלמה לא תומכת ביותר)';
+  }
+  function bitrate() { return S.q >= 2000 ? 45_000_000 : S.q >= 1000 ? 16_000_000 : 6_000_000; }
   function stopCamera() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
 
   let wakeLock = null;
@@ -296,7 +337,7 @@
   function beginRecording() {
     if (!window.MediaRecorder) { alert('הדפדפן לא תומך בהקלטת וידאו.'); return; }
     mime = pickMime(); chunks = [];
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined);
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bitrate(), audioBitsPerSecond: 192_000 } : { videoBitsPerSecond: bitrate() });
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     rec.onstop = showReview;
     rec.start(1000);
