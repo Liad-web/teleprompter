@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>טלפרומטר צף</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&family=Rubik:wght@500;700&display=swap">
+<style>
+  /* פריסה: עורך טקסט משמאל-ימין + לוח בקרה; תצוגת הקריאה עוברת לחלון צף (Picture-in-Picture) */
+  :root {
+    --bg: #f3f4f6; --panel: #ffffff; --fg: #15181d; --muted: #5d6573;
+    --line: #dde1e7; --accent: #e5483b; --accent-fg: #ffffff;
+    --stage-bg: #0d0f12; --stage-fg: #f4f1ea; --marker: rgba(229,72,59,.55);
+    --display: "Rubik", "Assistant", system-ui, sans-serif;
+    --body: "Assistant", system-ui, "Segoe UI", Arial, sans-serif;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --panel: #1a1d23; --fg: #eceef2; --muted: #9aa2b1; --line: #2c313a; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 16px; }
+
+  .app { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; height: 100%;
+         padding: 20px max(16px, 2vw); }
+  @media (max-width: 820px) { .app { grid-template-columns: 1fr; height: auto; } }
+
+  header { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { font-family: var(--display); font-size: 1.6rem; margin: 0; }
+  .rec { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-inline-end: 8px; }
+  header p { margin: 0; color: var(--muted); }
+
+  .editor-wrap { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  textarea#script { flex: 1; min-height: 340px; width: 100%; resize: none; padding: 18px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--panel); color: var(--fg); font: 1.15rem/1.7 var(--body); }
+  textarea#script:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .meta { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
+
+  aside { display: flex; flex-direction: column; gap: 16px; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 10px; padding: 18px; align-self: start; }
+  .big { width: 100%; padding: 14px; font: 700 1.05rem var(--display); border: 0; border-radius: 8px;
+         background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+  .big.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  .big:focus-visible, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .field { display: grid; gap: 6px; }
+  .field label { font-weight: 600; display: flex; justify-content: space-between; }
+  .field output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .check { display: flex; gap: 8px; align-items: center; }
+  .keys { font-size: .88rem; color: var(--muted); line-height: 1.7; border-top: 1px solid var(--line); padding-top: 12px; }
+  kbd { font-family: ui-monospace, monospace; font-size: .8rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+  .note { font-size: .88rem; color: var(--muted); }
+  .warn { color: var(--accent); }
+
+  /* ---------- תצוגת הקריאה (נטענת גם בחלון הצף) ---------- */
+  #stage { position: relative; background: var(--stage-bg); color: var(--stage-fg); overflow: hidden;
+           height: 100%; width: 100%; font-family: var(--body); direction: rtl; }
+  #stage.docked { display: none; }
+  #scroller { position: absolute; inset: 0; overflow-y: auto; scrollbar-width: none; }
+  #scroller::-webkit-scrollbar { display: none; }
+  #text { padding: 50vh 6% 80vh; font-weight: 600; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; }
+  #stage.mirror #text { transform: scaleX(-1); }
+  #marker { position: absolute; left: 0; right: 0; top: 33%; height: 0; border-top: 2px solid var(--marker); pointer-events: none; }
+  #marker::before { content: ""; position: absolute; right: 4px; top: -9px; border: 8px solid transparent; border-right-color: var(--accent); transform: scaleX(-1); }
+  #countdown { position: absolute; inset: 0; display: grid; place-items: center; font: 700 22vmin var(--display);
+               color: var(--stage-fg); background: rgba(13,15,18,.75); }
+  #bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 6px;
+         border-radius: 10px; background: rgba(30,33,40,.92); opacity: 0; transition: opacity .2s; direction: rtl; }
+  #stage:hover #bar, #bar:focus-within, #stage.paused #bar { opacity: 1; }
+  #bar button { min-width: 38px; height: 34px; border: 0; border-radius: 6px; background: #343944; color: #fff;
+                font: 600 15px var(--body); cursor: pointer; padding: 0 9px; }
+  #bar button:hover { background: #474d5a; }
+  #bar .play { background: var(--accent); }
+  #bar .speed { color: #c9ced8; font: 600 13px var(--body); align-self: center; padding: 0 4px; font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) { #bar { transition: none; } }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <h1><span class="rec" aria-hidden="true"></span>טלפרומטר צף</h1>
+    <p>הדבק טקסט, לחץ "הצף מעל החלונות", גרור את החלון הצף מתחת למצלמה — והתחל לדבר.</p>
+  </header>
+
+  <div class="editor-wrap">
+    <textarea id="script" spellcheck="false" aria-label="טקסט התסריט"></textarea>
+    <div class="meta" id="meta"></div>
+  </div>
+
+  <aside>
+    <button class="big" id="floatBtn">⧉ הצף מעל כל החלונות</button>
+    <button class="big secondary" id="fullBtn">פתח במסך מלא בחלון זה</button>
+    <p class="note" id="support"></p>
+
+    <div class="field">
+      <label for="speed">מהירות גלילה <output id="speedOut"></output></label>
+      <input type="range" id="speed" min="0.2" max="6" step="0.1">
+    </div>
+    <div class="field">
+      <label for="size">גודל גופן <output id="sizeOut"></output></label>
+      <input type="range" id="size" min="18" max="110" step="1">
+    </div>
+    <div class="field">
+      <label for="marker">גובה קו הקריאה <output id="markerOut"></output></label>
+      <input type="range" id="markerPos" min="10" max="70" step="1">
+    </div>
+    <label class="check"><input type="checkbox" id="mirror"> היפוך מראה (לזכוכית טלפרומטר)</label>
+    <label class="check"><input type="checkbox" id="countdownOn"> ספירה לאחור 3‑2‑1 לפני התחלה</label>
+
+    <div class="keys">
+      <kbd>רווח</kbd> הפעל / עצור ·
+      <kbd>↑</kbd><kbd>↓</kbd> מהירות ·
+      <kbd>←</kbd><kbd>→</kbd> קפיצה ·
+      <kbd>+</kbd><kbd>−</kbd> גופן ·
+      <kbd>R</kbd> לתחילה ·
+      <kbd>M</kbd> מראה ·
+      <kbd>Esc</kbd> סגור<br>
+      גלגלת העכבר מזיזה את הטקסט ידנית.
+    </div>
+  </aside>
+</div>
+
+<div id="stage" class="docked paused">
+  <div id="scroller"><div id="text"></div></div>
+  <div id="marker"></div>
+  <div id="countdown" hidden></div>
+  <div id="bar">
+    <button class="play" id="bPlay" title="הפעל / עצור (רווח)">▶</button>
+    <button id="bSlow" title="לאט יותר (↓)">−</button>
+    <span class="speed" id="bSpeed"></span>
+    <button id="bFast" title="מהר יותר (↑)">+</button>
+    <button id="bSmall" title="גופן קטן (−)">A−</button>
+    <button id="bBig" title="גופן גדול (+)">A+</button>
+    <button id="bMirror" title="מראה (M)">⇋</button>
+    <button id="bReset" title="לתחילה (R)">⟲</button>
+    <button id="bClose" title="סגור (Esc)">✕</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), scroller = $('scroller'), textEl = $('text'), marker = $('marker');
+  const SAMPLE = `שלום לכולם, וברוכים הבאים לסרטון.
+
+זה טקסט לדוגמה. מחקו אותו והדביקו כאן את התסריט שלכם.
+
+הטקסט גולל לאט כלפי מעלה. נסו לקרוא תמיד את השורה שנמצאת על הקו האדום.
+
+טיפ: גררו את החלון הצף לראש המסך, ממש מתחת למצלמה, כדי שהמבט שלכם ייראה ישיר לעדשה.
+
+רווח עוצר וממשיך. החצים למעלה ולמטה משנים את המהירות.
+
+בהצלחה בצילומים!`;
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('tp:' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('tp:' + k, JSON.stringify(v)); } catch {} }
+  };
+
+  const state = {
+    speed: store.get('speed', 1.4),     // ~ שורות לדקה יחסיות; פיקסלים לפריים ב-60fps * גודל
+    size: store.get('size', 44),
+    markerPos: store.get('markerPos', 33),
+    mirror: store.get('mirror', false),
+    countdown: store.get('countdown', true),
+    playing: false,
+  };
+
+  // ---------- עורך ----------
+  const ta = $('script');
+  ta.value = store.get('text', SAMPLE);
+  const updateMeta = () => {
+    const words = ta.value.trim().split(/\s+/).filter(Boolean).length;
+    const mins = words / 130; // קצב דיבור ממוצע
+    const m = Math.floor(mins), s = Math.round((mins - m) * 60);
+    $('meta').textContent = `${words} מילים · כ־${m}:${String(s).padStart(2, '0')} דקות קריאה בקצב רגיל`;
+  };
+  ta.addEventListener('input', () => { store.set('text', ta.value); textEl.textContent = ta.value; updateMeta(); });
+  textEl.textContent = ta.value; updateMeta();
+
+  // ---------- הגדרות ----------
+  const bind = (id, key, out, fmt) => {
+    const el = $(id); el.value = state[key];
+    const apply = () => { state[key] = parseFloat(el.value); store.set(key, state[key]); $(out).textContent = fmt(state[key]); render(); };
+    el.addEventListener('input', apply); $(out).textContent = fmt(state[key]);
+    return el;
+  };
+  const speedEl = bind('speed', 'speed', 'speedOut', v => v.toFixed(1) + '×');
+  const sizeEl = bind('size', 'size', 'sizeOut', v => v + 'px');
+  bind('markerPos', 'markerPos', 'markerOut', v => v + '%');
+  const mirrorEl = $('mirror'); mirrorEl.checked = state.mirror;
+  mirrorEl.addEventListener('change', () => { state.mirror = mirrorEl.checked; store.set('mirror', state.mirror); render(); });
+  const cdEl = $('countdownOn'); cdEl.checked = state.countdown;
+  cdEl.addEventListener('change', () => { state.countdown = cdEl.checked; store.set('countdown', state.countdown); });
+
+  function render() {
+    textEl.style.fontSize = state.size + 'px';
+    marker.style.top = state.markerPos + '%';
+    textEl.style.paddingTop = state.markerPos + 'vh';
+    stage.classList.toggle('mirror', state.mirror);
+    stage.classList.toggle('paused', !state.playing);
+    $('bPlay').textContent = state.playing ? '❚❚' : '▶';
+    $('bSpeed').textContent = state.speed.toFixed(1) + '×';
+  }
+  function syncControls() {
+    speedEl.value = state.speed; $('speedOut').textContent = state.speed.toFixed(1) + '×';
+    sizeEl.value = state.size; $('sizeOut').textContent = state.size + 'px';
+    mirrorEl.checked = state.mirror;
+  }
+
+  // ---------- גלילה ----------
+  // משתמשים ב-requestAnimationFrame של החלון שבו התצוגה נמצאת כרגע,
+  // כי כשהלשונית הראשית מוסתרת (בזמן הקלטה) הדפדפן מאט אותה.
+  let hostWin = window, last = 0, acc = 0, rafId = 0;
+  function tick(t) {
+    if (!state.playing) return;
+    const dt = last ? Math.min(t - last, 100) : 16; last = t;
+    acc += state.speed * (state.size / 44) * dt * 0.025;
+    if (acc >= 1) { const px = Math.floor(acc); scroller.scrollTop += px; acc -= px; }
+    if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) { setPlaying(false); return; }
+    rafId = hostWin.requestAnimationFrame(tick);
+  }
+  let cdTimer = 0;
+  function setPlaying(on) {
+    hostWin.cancelAnimationFrame(rafId); clearInterval(cdTimer); $('countdown').hidden = true;
+    if (on && state.countdown && scroller.scrollTop < 5) {
+      let n = 3; const cd = $('countdown'); cd.textContent = n; cd.hidden = false;
+      state.playing = false; render();
+      cdTimer = setInterval(() => { n--; if (n > 0) cd.textContent = n; else { clearInterval(cdTimer); cd.hidden = true; start(); } }, 800);
+      return;
+    }
+    on ? start() : (state.playing = false, render());
+  }
+  function start() { state.playing = true; last = 0; acc = 0; render(); rafId = hostWin.requestAnimationFrame(tick); }
+  const toggle = () => setPlaying(!state.playing && $('countdown').hidden ? true : false);
+  const changeSpeed = d => { state.speed = Math.max(0.2, Math.min(6, +(state.speed + d).toFixed(1))); store.set('speed', state.speed); syncControls(); render(); };
+  const changeSize = d => { state.size = Math.max(18, Math.min(110, state.size + d)); store.set('size', state.size); syncControls(); render(); };
+  const reset = () => { setPlaying(false); scroller.scrollTop = 0; };
+  const jump = dir => { scroller.scrollTop += dir * state.size * 1.45 * 2; };
+
+  $('bPlay').onclick = toggle;
+  $('bSlow').onclick = () => changeSpeed(-0.2);
+  $('bFast').onclick = () => changeSpeed(0.2);
+  $('bSmall').onclick = () => changeSize(-4);
+  $('bBig').onclick = () => changeSize(4);
+  $('bMirror').onclick = () => { state.mirror = !state.mirror; store.set('mirror', state.mirror); syncControls(); render(); };
+  $('bReset').onclick = reset;
+  $('bClose').onclick = () => closeStage();
+  scroller.addEventListener('click', e => { if (e.target.closest('#bar')) return; toggle(); });
+
+  function onKey(e) {
+    if (stage.classList.contains('docked')) return;
+    if (e.target && e.target.tagName === 'TEXTAREA') return;
+    const k = e.key;
+    if (k === ' ') { e.preventDefault(); toggle(); }
+    else if (k === 'ArrowUp') { e.preventDefault(); changeSpeed(0.2); }
+    else if (k === 'ArrowDown') { e.preventDefault(); changeSpeed(-0.2); }
+    else if (k === 'ArrowLeft') { e.preventDefault(); jump(1); }
+    else if (k === 'ArrowRight') { e.preventDefault(); jump(-1); }
+    else if (k === '+' || k === '=') changeSize(4);
+    else if (k === '-' || k === '_') changeSize(-4);
+    else if (k.toLowerCase() === 'r' || k === 'ר') reset();
+    else if (k.toLowerCase() === 'm' || k === 'צ') $('bMirror').onclick();
+    else if (k === 'Escape') closeStage();
+  }
+  document.addEventListener('keydown', onKey);
+
+  // ---------- חלון צף (Document Picture-in-Picture) ----------
+  const hasPiP = 'documentPictureInPicture' in window;
+  $('support').innerHTML = hasPiP
+    ? 'החלון הצף נשאר מעל כל התוכנות — גם מעל אפליקציית המצלמה או OBS. ניתן לגרור ולשנות את גודלו.'
+    : '<span class="warn">הדפדפן הזה לא תומך בחלון צף.</span> פתחו את הקובץ ב‑Chrome או Edge (גרסה 116 ומעלה).';
+  if (!hasPiP) $('floatBtn').disabled = true;
+
+  let pipWin = null;
+  async function openFloat() {
+    if (!hasPiP) return;
+    if (pipWin) { pipWin.focus(); return; }
+    try {
+      pipWin = await documentPictureInPicture.requestWindow({ width: 560, height: 300 });
+    } catch (err) {
+      $('support').innerHTML = '<span class="warn">לא ניתן לפתוח חלון צף: ' + err.message + '</span>';
+      return;
+    }
+    // העתקת העיצוב לחלון הצף
+    [...document.styleSheets].forEach(sheet => {
+      try {
+        const s = pipWin.document.createElement('style');
+        s.textContent = [...sheet.cssRules].map(r => r.cssText).join('\n');
+        pipWin.document.head.appendChild(s);
+      } catch {
+        if (sheet.href) { const l = pipWin.document.createElement('link'); l.rel = 'stylesheet'; l.href = sheet.href; pipWin.document.head.appendChild(l); }
+      }
+    });
+    pipWin.document.documentElement.lang = 'he';
+    pipWin.document.documentElement.dir = 'rtl';
+    pipWin.document.title = 'טלפרומטר';
+    pipWin.document.body.style.cssText = 'margin:0;height:100vh;background:#0d0f12';
+    const wasPlaying = state.playing; hostWin.cancelAnimationFrame(rafId);
+    const top = scroller.scrollTop;
+    stage.classList.remove('docked');
+    pipWin.document.body.appendChild(stage);
+    hostWin = pipWin; scroller.scrollTop = top;
+    pipWin.document.addEventListener('keydown', onKey);
+    pipWin.addEventListener('pagehide', () => {
+      const t = scroller.scrollTop; hostWin.cancelAnimationFrame(rafId);
+      stage.classList.add('docked'); document.body.appendChild(stage);
+      hostWin = window; pipWin = null; scroller.scrollTop = t;
+      state.playing = false; render();
+    });
+    if (wasPlaying) start(); else render();
+  }
+
+  function openFull() {
+    stage.classList.remove('docked');
+    stage.style.cssText = 'position:fixed;inset:0;z-index:10;height:auto';
+    $('app').hidden = true;
+    if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+    render();
+  }
+  function closeStage() {
+    setPlaying(false);
+    if (pipWin) { pipWin.close(); return; }
+    stage.classList.add('docked'); stage.style.cssText = ''; $('app').hidden = false;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+  $('floatBtn').onclick = openFloat;
+  $('fullBtn').onclick = openFull;
+
+  render();
+})();
+</script>
+</body>
+</html>
