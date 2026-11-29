@@ -73,6 +73,14 @@
   #qualTag { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: calc(var(--sb) + 150px); background: rgba(0,0,0,.55);
              color: #e6e8ec; font: 600 .8rem var(--body); padding: 4px 10px; border-radius: 99px; direction: ltr; font-variant-numeric: tabular-nums; }
   #qualTag:empty { display: none; }
+  #audioBox { position: absolute; right: max(12px, env(safe-area-inset-right)); left: max(12px, env(safe-area-inset-left));
+              bottom: calc(var(--sb) + 186px); display: grid; gap: 6px; justify-items: end; pointer-events: none; }
+  #audioBox > * { pointer-events: auto; }
+  #meter { width: 140px; height: 8px; border-radius: 99px; background: rgba(0,0,0,.55); overflow: hidden; direction: ltr; }
+  #meterFill { height: 100%; width: 0; background: #4cd08a; }
+  #micSel { max-width: 70vw; height: 34px; padding: 0 10px; border-radius: 99px; border: 0; background: rgba(40,44,52,.85); color: #fff;
+            font: 600 .85rem var(--body); -webkit-appearance: none; appearance: none; text-overflow: ellipsis; }
+  #micWarn { background: rgba(160,30,25,.9); color: #fff; padding: 8px 12px; border-radius: 10px; font-weight: 600; font-size: .9rem; max-width: 100%; }
   #qualTag.low { color: #ffcf7a; }
   #countdown { position: absolute; inset: 0; display: grid; place-items: center; font: 700 34vmin var(--display); color: #fff;
                text-shadow: 0 4px 30px rgba(0,0,0,.6); pointer-events: none; }
@@ -147,6 +155,11 @@
   </div>
   <div id="recInfo" hidden><span id="timer">00:00</span></div>
   <div id="qualTag"></div>
+  <div id="audioBox">
+    <div id="meter" aria-label="עוצמת קול"><div id="meterFill"></div></div>
+    <select id="micSel" aria-label="בחירת מיקרופון"></select>
+    <div id="micWarn" hidden></div>
+  </div>
   <div id="countdown" hidden></div>
   <div id="controls">
     <div class="tune">
@@ -195,7 +208,7 @@
   const S = {
     speed: store.get('speed', 1.2), size: store.get('size', 30), height: store.get('height', 38),
     shade: store.get('shade', 0.55), cd: store.get('cd', true), facing: store.get('facing', 'user'),
-    q: store.get('q', 1080), fps: store.get('fps', 30),
+    q: store.get('q', 1080), fps: store.get('fps', 30), mic: store.get('mic', ''),
     scrolling: false, recording: false,
   };
 
@@ -252,13 +265,89 @@
       throw new Error('הדפדפן לא מאפשר גישה למצלמה מכאן. פתחו את הדף מכתובת https (ראו הוראות), ב‑Safari באייפון או ב‑Chrome באנדרואיד.');
     }
     const h = S.q, w = Math.round(h * 16 / 9);
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: S.facing, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps } },
-      audio: { echoCancellation: true, noiseSuppression: true }
-    });
+    const video = { facingMode: S.facing, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: S.fps } };
+    // בלי "עיבוד קול" של הדפדפן: הוא מיועד לשיחות, פוגע בסאונד של מיקרופון חיצוני ולפעמים עוקף אותו
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    if (S.mic) audio.deviceId = { exact: S.mic };
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio });
+    } catch (e) {
+      if (!S.mic || e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError') throw e;
+      S.mic = ''; store.set('mic', '');   // המיקרופון השמור כבר לא מחובר
+      delete audio.deviceId;
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio });
+    }
     const v = $('video'); v.srcObject = stream; v.classList.toggle('selfie', S.facing === 'user');
     await v.play().catch(() => {});
     showQuality();
+    await listMics();
+    startMeter();
+  }
+
+  // ---------- מיקרופון ----------
+  let actx = null, meterRaf = 0, silentSince = 0;
+  function ensureAudioCtx() {   // חייב לקרות בתוך לחיצה, אחרת אייפון חוסם
+    try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); actx.resume().catch(() => {}); } catch {}
+  }
+  async function listMics() {
+    const sel = $('micSel');
+    let mics = [];
+    try { mics = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch {}
+    const cur = stream && stream.getAudioTracks()[0];
+    const curId = cur && cur.getSettings().deviceId;
+    sel.textContent = '';
+    mics.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId; o.textContent = '🎤 ' + (d.label || 'מיקרופון ' + (i + 1));
+      if (d.deviceId === curId) o.selected = true;
+      sel.appendChild(o);
+    });
+    if (!mics.length || !cur) {
+      const o = document.createElement('option'); o.textContent = '🎤 אין מיקרופון'; sel.appendChild(o);
+    }
+  }
+  $('micSel').addEventListener('change', async e => {
+    if (S.recording) return;
+    ensureAudioCtx();
+    S.mic = e.target.value; store.set('mic', S.mic);
+    try { await startCamera(); } catch (err) { showMicWarn('לא ניתן לעבור למיקרופון הזה: ' + err.message); }
+  });
+  // כשמחברים או מנתקים מיקרופון — מרעננים את הרשימה ועוברים אליו
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', async () => {
+      if ($('cam').hidden || S.recording) { listMics(); return; }
+      S.mic = ''; store.set('mic', '');
+      try { await startCamera(); } catch {}
+    });
+  }
+  function showMicWarn(msg) { const w = $('micWarn'); w.textContent = msg; w.hidden = !msg; }
+  function startMeter() {
+    cancelAnimationFrame(meterRaf);
+    const track = stream && stream.getAudioTracks()[0];
+    if (!track) { showMicWarn('אין קול! הדפדפן לא קיבל מיקרופון. בדקו הרשאת מיקרופון בהגדרות.'); return; }
+    showMicWarn('');
+    if (!actx) return;
+    let an;
+    try {
+      const src = actx.createMediaStreamSource(new MediaStream([track]));
+      an = actx.createAnalyser(); an.fftSize = 1024; src.connect(an);
+    } catch { return; }
+    const buf = new Float32Array(an.fftSize);
+    silentSince = performance.now();
+    const loop = () => {
+      an.getFloatTimeDomainData(buf);
+      let peak = 0; for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i]));
+      const db = 20 * Math.log10(peak || 1e-6);            // -60dB … 0dB
+      const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+      const fill = $('meterFill'); fill.style.width = pct + '%';
+      fill.style.background = db > -3 ? '#ff5a4e' : db > -12 ? '#ffd166' : '#4cd08a';
+      if (db > -50) silentSince = performance.now();
+      const silent = performance.now() - silentSince > 4000;
+      if (silent && !S.recording) showMicWarn('לא נקלט קול כבר כמה שניות. דברו קצת, או בחרו מיקרופון אחר ברשימה.');
+      else if (!silent && $('micWarn').textContent.startsWith('לא נקלט')) showMicWarn('');
+      meterRaf = requestAnimationFrame(loop);
+    };
+    loop();
   }
   // מציג את האיכות שהמצלמה באמת נתנה (הדפדפן לפעמים נותן פחות ממה שביקשנו)
   function showQuality() {
@@ -273,7 +362,7 @@
     if (short && short < S.q * 0.9) tag.textContent += ' (המצלמה לא תומכת ביותר)';
   }
   function bitrate() { return S.q >= 2000 ? 45_000_000 : S.q >= 1000 ? 16_000_000 : 6_000_000; }
-  function stopCamera() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
+  function stopCamera() { cancelAnimationFrame(meterRaf); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
 
   let wakeLock = null;
   async function keepAwake() { try { wakeLock = await navigator.wakeLock.request('screen'); } catch {} }
@@ -281,6 +370,7 @@
 
   $('openCam').onclick = async () => {
     $('err').hidden = true;
+    ensureAudioCtx();
     try {
       await startCamera();
       $('setup').hidden = true; $('cam').hidden = false;
@@ -298,6 +388,7 @@
   };
   $('flip').onclick = async () => {
     if (S.recording) return;
+    ensureAudioCtx();
     setFacing(S.facing === 'user' ? 'environment' : 'user');
     try { await startCamera(); } catch (e) { setFacing(S.facing === 'user' ? 'environment' : 'user'); await startCamera().catch(() => {}); }
   };
@@ -335,6 +426,7 @@
     return (window.MediaRecorder && list.find(m => MediaRecorder.isTypeSupported(m))) || '';
   }
   function beginRecording() {
+    $('micSel').disabled = true;
     if (!window.MediaRecorder) { alert('הדפדפן לא תומך בהקלטת וידאו.'); return; }
     mime = pickMime(); chunks = [];
     rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bitrate(), audioBitsPerSecond: 192_000 } : { videoBitsPerSecond: bitrate() });
@@ -352,6 +444,7 @@
   }
   function stopRecording() {
     clearInterval(timerId); setScrolling(false);
+    $('micSel').disabled = false;
     S.recording = false; $('recBtn').classList.remove('on'); $('recBtn').setAttribute('aria-label', 'התחל הקלטה');
     $('back').disabled = $('flip').disabled = false; $('recInfo').hidden = true; $('timer').textContent = '00:00';
     if (rec && rec.state !== 'inactive') rec.stop();
