@@ -76,6 +76,8 @@
   #audioBox { position: absolute; right: max(12px, env(safe-area-inset-right)); left: max(12px, env(safe-area-inset-left));
               bottom: calc(var(--sb) + 186px); display: grid; gap: 6px; justify-items: end; pointer-events: none; }
   #audioBox > * { pointer-events: auto; }
+  #micNow { background: rgba(0,0,0,.55); color: #e6e8ec; font: 600 .78rem var(--body); padding: 3px 10px; border-radius: 99px; }
+  #micNow:empty { display: none; }
   #meter { width: 140px; height: 8px; border-radius: 99px; background: rgba(0,0,0,.55); overflow: hidden; direction: ltr; }
   #meterFill { height: 100%; width: 0; background: #4cd08a; }
   #micSel { max-width: 70vw; height: 34px; padding: 0 10px; border-radius: 99px; border: 0; background: rgba(40,44,52,.85); color: #fff;
@@ -158,6 +160,7 @@
   <div id="audioBox">
     <div id="meter" aria-label="עוצמת קול"><div id="meterFill"></div></div>
     <select id="micSel" aria-label="בחירת מיקרופון"></select>
+    <div id="micNow"></div>
     <div id="micWarn" hidden></div>
   </div>
   <div id="countdown" hidden></div>
@@ -269,14 +272,24 @@
     // בלי "עיבוד קול" של הדפדפן: הוא מיועד לשיחות, פוגע בסאונד של מיקרופון חיצוני ולפעמים עוקף אותו
     const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     if (S.mic) audio.deviceId = { exact: S.mic };
+    // קודם מבקשים את המיקרופון לבד, ורק אחר כך את המצלמה.
+    // כשמבקשים את שניהם יחד, אייפון נוטה לבחור את המיקרופון הפנימי.
+    let aStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video, audio });
+      aStream = await navigator.mediaDevices.getUserMedia({ audio });
     } catch (e) {
       if (!S.mic || e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError') throw e;
       S.mic = ''; store.set('mic', '');   // המיקרופון השמור כבר לא מחובר
       delete audio.deviceId;
-      stream = await navigator.mediaDevices.getUserMedia({ video, audio });
+      aStream = await navigator.mediaDevices.getUserMedia({ audio });
     }
+    let vStream;
+    try { vStream = await navigator.mediaDevices.getUserMedia({ video }); }
+    catch (e) { aStream.getTracks().forEach(t => t.stop()); throw e; }
+    stream = new MediaStream([...vStream.getVideoTracks(), ...aStream.getAudioTracks()]);
+    // מציג מאיזה מיקרופון האתר באמת מקליט
+    const at = aStream.getAudioTracks()[0];
+    $('micNow').textContent = at ? 'מקליט מ: ' + (at.label || 'מיקרופון') : '';
     const v = $('video'); v.srcObject = stream; v.classList.toggle('selfie', S.facing === 'user');
     await v.play().catch(() => {});
     showQuality();
