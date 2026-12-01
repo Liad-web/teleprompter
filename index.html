@@ -272,24 +272,28 @@
     // בלי "עיבוד קול" של הדפדפן: הוא מיועד לשיחות, פוגע בסאונד של מיקרופון חיצוני ולפעמים עוקף אותו
     const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
     if (S.mic) audio.deviceId = { exact: S.mic };
-    // קודם מבקשים את המיקרופון לבד, ורק אחר כך את המצלמה.
-    // כשמבקשים את שניהם יחד, אייפון נוטה לבחור את המיקרופון הפנימי.
-    let aStream;
+    // קודם המצלמה ורק אחר כך המיקרופון, בבקשה נפרדת: באייפון הבקשה האחרונה קובעת מאיזה מיקרופון מקליטים,
+    // וכשהמצלמה נפתחת אחרי המיקרופון היא עלולה להחזיר את ההקלטה למיקרופון הפנימי.
+    starting = true;
     try {
-      aStream = await navigator.mediaDevices.getUserMedia({ audio });
-    } catch (e) {
-      if (!S.mic || e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError') throw e;
-      S.mic = ''; store.set('mic', '');   // המיקרופון השמור כבר לא מחובר
-      delete audio.deviceId;
-      aStream = await navigator.mediaDevices.getUserMedia({ audio });
-    }
-    let vStream;
-    try { vStream = await navigator.mediaDevices.getUserMedia({ video }); }
-    catch (e) { aStream.getTracks().forEach(t => t.stop()); throw e; }
-    stream = new MediaStream([...vStream.getVideoTracks(), ...aStream.getAudioTracks()]);
+      const vStream = await navigator.mediaDevices.getUserMedia({ video });
+      let aStream;
+      try { aStream = await getMic(audio); }
+      catch (e) { vStream.getTracks().forEach(t => t.stop()); throw e; }
+      // אם לא נבחר מיקרופון ויש מיקרופון חיצוני מחובר — עוברים אליו אוטומטית
+      if (!S.mic) {
+        const ext = (await mics()).find(d => isAutoExt(d.label));
+        const cur = aStream.getAudioTracks()[0];
+        if (ext && cur && cur.getSettings().deviceId !== ext.deviceId) {
+          cur.stop();
+          aStream = await getMic({ ...audio, deviceId: { exact: ext.deviceId } }).catch(() => getMic(audio));
+        }
+      }
+      stream = new MediaStream([...vStream.getVideoTracks(), ...aStream.getAudioTracks()]);
+      var at = aStream.getAudioTracks()[0];
+    } finally { setTimeout(() => { starting = false; }, 800); }
     // מציג מאיזה מיקרופון האתר באמת מקליט
-    const at = aStream.getAudioTracks()[0];
-    $('micNow').textContent = at ? 'מקליט מ: ' + (at.label || 'מיקרופון') : '';
+    $('micNow').textContent = at ? 'מקליט מ: ' + (at.label || 'מיקרופון') + (isBuiltIn(at.label) ? ' (פנימי)' : ' ✓') : '';
     const v = $('video'); v.srcObject = stream; v.classList.toggle('selfie', S.facing === 'user');
     await v.play().catch(() => {});
     showQuality();
@@ -298,6 +302,20 @@
   }
 
   // ---------- מיקרופון ----------
+  let starting = false;
+  const isBuiltIn = l => !l || /iphone|ipad|built-?in|internal|default|speakerphone|earpiece|ברירת|מובנה|פנימי/i.test(l);
+  // מיקרופון חיצוני שעוברים אליו לבד: חוטי/USB/מקלט אלחוטי — לא אוזניות בלוטות'
+  const isAutoExt = l => !isBuiltIn(l) && !/airpods|bluetooth|hands-?free|buds/i.test(l);
+  const mics = async () => { try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch { return []; } };
+  async function getMic(audio) {
+    try { return await navigator.mediaDevices.getUserMedia({ audio }); }
+    catch (e) {
+      if (!audio.deviceId || e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError') throw e;
+      S.mic = ''; store.set('mic', '');   // המיקרופון השמור כבר לא מחובר
+      const { deviceId, ...rest } = audio;
+      return navigator.mediaDevices.getUserMedia({ audio: rest });
+    }
+  }
   let actx = null, meterRaf = 0, silentSince = 0;
   function ensureAudioCtx() {   // חייב לקרות בתוך לחיצה, אחרת אייפון חוסם
     try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); actx.resume().catch(() => {}); } catch {}
@@ -311,7 +329,7 @@
     sel.textContent = '';
     mics.forEach((d, i) => {
       const o = document.createElement('option');
-      o.value = d.deviceId; o.textContent = '🎤 ' + (d.label || 'מיקרופון ' + (i + 1));
+      o.value = d.deviceId; o.textContent = '🎤 ' + (d.label || 'מיקרופון ' + (i + 1)) + (d.label && !isBuiltIn(d.label) ? ' (חיצוני)' : '');
       if (d.deviceId === curId) o.selected = true;
       sel.appendChild(o);
     });
@@ -325,12 +343,23 @@
     S.mic = e.target.value; store.set('mic', S.mic);
     try { await startCamera(); } catch (err) { showMicWarn('לא ניתן לעבור למיקרופון הזה: ' + err.message); }
   });
-  // כשמחברים או מנתקים מיקרופון — מרעננים את הרשימה ועוברים אליו
+  // כשמחברים או מנתקים מיקרופון — מרעננים את הרשימה, ועוברים למיקרופון חיצוני שחובר.
+  // לא מאפסים את הבחירה: אייפון שולח את האירוע הזה גם כשסתם פותחים את המצלמה.
+  let dcTimer = 0;
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-    navigator.mediaDevices.addEventListener('devicechange', async () => {
-      if ($('cam').hidden || S.recording) { listMics(); return; }
-      S.mic = ''; store.set('mic', '');
-      try { await startCamera(); } catch {}
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      clearTimeout(dcTimer);
+      dcTimer = setTimeout(async () => {
+        if (starting || $('cam').hidden || S.recording) { listMics(); return; }
+        const list = await mics();
+        const cur = stream && stream.getAudioTracks()[0];
+        const curId = cur && cur.readyState === 'live' && cur.getSettings().deviceId;
+        const curOk = curId && list.some(d => d.deviceId === curId);
+        const ext = list.find(d => isAutoExt(d.label));
+        if (S.mic && !list.some(d => d.deviceId === S.mic)) { S.mic = ''; store.set('mic', ''); }
+        if (!curOk || (ext && curId !== ext.deviceId && !S.mic)) { try { await startCamera(); } catch {} }
+        else listMics();
+      }, 600);
     });
   }
   function showMicWarn(msg) { const w = $('micWarn'); w.textContent = msg; w.hidden = !msg; }
@@ -438,7 +467,11 @@
     const list = ['video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
     return (window.MediaRecorder && list.find(m => MediaRecorder.isTypeSupported(m))) || '';
   }
+  let recMic = '';
   function beginRecording() {
+    const at = stream && stream.getAudioTracks()[0];
+    if (!at || at.readyState !== 'live') { showMicWarn('המיקרופון התנתק. בחרו אותו שוב ברשימה לפני ההקלטה.'); return; }
+    recMic = at.label || '';
     $('micSel').disabled = true;
     if (!window.MediaRecorder) { alert('הדפדפן לא תומך בהקלטת וידאו.'); return; }
     mime = pickMime(); chunks = [];
@@ -477,7 +510,7 @@
     blob = new Blob(chunks, { type: type.split(';')[0] });
     if (url) URL.revokeObjectURL(url);
     url = URL.createObjectURL(blob);
-    $('reviewVideo').src = url; $('saveMsg').textContent = `${(blob.size / 1048576).toFixed(1)} MB`;
+    $('reviewVideo').src = url; $('saveMsg').textContent = `${(blob.size / 1048576).toFixed(1)} MB` + (recMic ? ` · הוקלט מ: ${recMic}` : '');
     $('cam').hidden = true; $('review').hidden = false;
   }
   $('save').onclick = async () => {
