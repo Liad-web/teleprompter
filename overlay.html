@@ -78,7 +78,7 @@
 
   <section class="card" id="ready" hidden>
     <h2>מוכן</h2>
-    <video id="player" playsinline muted></video>
+    <video id="player" playsinline muted controls></video>
     <div class="row">
       <button class="go" id="float" style="flex:2">הצף מעל המצלמה</button>
     </div>
@@ -227,15 +227,17 @@
   $('rate').onclick = () => setRate(1);
 
   // ---------- חלון צף ----------
-  $('float').onclick = async () => {
+  // חשוב: בקשת החלון הצף חייבת לצאת מיד מהלחיצה, בלי await לפניה (אחרת Safari דוחה אותה)
+  $('float').onclick = () => {
     showErr('');
     try {
       if (player.ended || player.currentTime >= player.duration - 0.1) player.currentTime = 0;
-      await player.play().catch(() => {});
-      player.pause();                       // מתחילים בעצירה — מקישים על החלון כשמתחילים לצלם
-      if (document.pictureInPictureEnabled) await player.requestPictureInPicture();
-      else player.webkitSetPresentationMode('picture-in-picture');
-    } catch (e) { showErr('לא הצלחתי לפתוח חלון צף: ' + (e.message || e)); }
+      if (typeof player.webkitSetPresentationMode === 'function' && player.webkitSupportsPresentationMode?.('picture-in-picture')) {
+        player.webkitSetPresentationMode('picture-in-picture');           // אייפון / Safari
+      } else {
+        player.requestPictureInPicture().catch(e => showErr('לא הצלחתי לפתוח חלון צף: ' + (e.message || e) + ' — אפשר גם ללחוץ על כפתור החלון הצף בנגן.'));
+      }
+    } catch (e) { showErr('לא הצלחתי לפתוח חלון צף: ' + (e.message || e) + ' — אפשר גם ללחוץ על כפתור החלון הצף בנגן.'); }
   };
 
   if ('mediaSession' in navigator) {
